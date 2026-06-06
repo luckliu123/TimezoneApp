@@ -18,10 +18,8 @@
               android:pathData="M54,25v28l20,12l-3,5l-17,-10V25H54z"/>
         
         <!-- 表盘中心点 -->
-        <circle android:fillColor="#FF000000"
-                android:cx="54"
-                android:cy="53"
-                android:radius="3"/>
+        <path android:fillColor="#FF000000"
+              android:pathData="M57,53a3,3 0,1 1,-6,0a3,3 0,1 1,6,0z"/>
                 
         <!-- 时区标识 -->
         <path android:fillColor="#2196F3"
