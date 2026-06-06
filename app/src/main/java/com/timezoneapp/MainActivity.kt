@@ -287,7 +287,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun getNetworkTime(): Date? = withContext(Dispatchers.IO) {
         try {
             // 通过访问世界时钟API获取网络时间
-            val url = URL("http://worldtimeapi.org/api/timezone/UTC")
+            val url = URL("https://worldtimeapi.org/api/timezone/UTC")
             val connection = url.openConnection()
             connection.connectTimeout = 5000
             connection.readTimeout = 5000
@@ -301,6 +301,11 @@ class MainActivity : AppCompatActivity() {
     }
     
     private fun setSystemTimezone(timezoneId: String): Boolean {
+        // Validate timezone ID against known IDs to prevent injection
+        if (!TimezoneUtils.isValidTimezoneId(timezoneId)) {
+            return false
+        }
+
         return try {
             val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
             
@@ -309,7 +314,9 @@ class MainActivity : AppCompatActivity() {
             
             // 更新系统属性（需要root权限）
             try {
-                val process = Runtime.getRuntime().exec("su -c 'setprop persist.sys.timezone $timezoneId'")
+                val process = ProcessBuilder("su", "-c", "setprop persist.sys.timezone $timezoneId")
+                    .redirectErrorStream(true)
+                    .start()
                 process.waitFor()
             } catch (e: Exception) {
                 // 如果没有root权限，忽略这个错误
@@ -791,7 +798,7 @@ class MainActivity : AppCompatActivity() {
             }
             
             // 增加超时时间以应对网络延迟
-            val url = URL("http://worldtimeapi.org/api/timezone/UTC")
+            val url = URL("https://worldtimeapi.org/api/timezone/UTC")
             val connection = url.openConnection()
             connection.connectTimeout = 15000 // 增加到15秒
             connection.readTimeout = 15000 // 增加到15秒
