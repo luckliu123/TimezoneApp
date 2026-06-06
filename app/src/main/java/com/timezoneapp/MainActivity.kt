@@ -6,11 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.database.Cursor
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -23,7 +20,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.timezoneapp.databinding.ActivityMainBinding
@@ -32,16 +28,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
-import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.*
 
 class MainActivity : AppCompatActivity() {
     
     private lateinit var binding: ActivityMainBinding
     private lateinit var sharedPreferences: SharedPreferences
-    private lateinit var wifiManager: WifiManager
     private lateinit var connectivityManager: ConnectivityManager
     
     // 时区数据
@@ -113,7 +104,6 @@ class MainActivity : AppCompatActivity() {
     
     private fun initViews() {
         sharedPreferences = getSharedPreferences("timezone_prefs", Context.MODE_PRIVATE)
-        wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
     
@@ -189,9 +179,7 @@ class MainActivity : AppCompatActivity() {
     }
     
     private fun isWifiConnected(): Boolean {
-        val network = connectivityManager.activeNetwork ?: return false
-        val networkCapabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        return NetworkUtils.isWifiConnected(connectivityManager)
     }
     
     private fun updateWifiStatusDisplay(isConnected: Boolean) {
@@ -254,49 +242,20 @@ class MainActivity : AppCompatActivity() {
         
         lifecycleScope.launch {
             try {
-                // 获取网络时间
-                val networkTime = getNetworkTime()
+                val networkTime = NetworkUtils.getNetworkTime()
                 
                 withContext(Dispatchers.Main) {
                     if (networkTime != null) {
-                        // 设置时区
-                        val success = setSystemTimezone(selectedTimezoneId)
-                        if (success) {
-                            val currentTimezoneName = getCurrentTimezoneDisplayName()
-                            showStatus("时区设置成功！当前时区：${currentTimezoneName}")
-                            Toast.makeText(this@MainActivity, "时区已自动设置为：${currentTimezoneName}", Toast.LENGTH_LONG).show()
-                            hideConnectionOptions() // 设置成功后隐藏重试按钮
-                        } else {
-                            showStatus(getString(R.string.timezone_set_failed))
-                            Toast.makeText(this@MainActivity, getString(R.string.timezone_set_failed), Toast.LENGTH_LONG).show()
-                        }
+                        applyTimezoneAndNotify()
                     } else {
-                        showStatus(getString(R.string.network_time_failed))
-                        Toast.makeText(this@MainActivity, getString(R.string.network_time_failed), Toast.LENGTH_LONG).show()
+                        showStatusWithToast(getString(R.string.network_time_failed))
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    showStatus("设置失败: ${e.message}")
-                    Toast.makeText(this@MainActivity, "设置失败: ${e.message}", Toast.LENGTH_LONG).show()
+                    showStatusWithToast("设置失败: ${e.message}")
                 }
             }
-        }
-    }
-    
-    private suspend fun getNetworkTime(): Date? = withContext(Dispatchers.IO) {
-        try {
-            // 通过访问世界时钟API获取网络时间
-            val url = URL("http://worldtimeapi.org/api/timezone/UTC")
-            val connection = url.openConnection()
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            connection.connect()
-            
-            // 简单的备选方案：使用系统当前时间
-            Date()
-        } catch (e: IOException) {
-            null
         }
     }
     
@@ -359,6 +318,26 @@ class MainActivity : AppCompatActivity() {
         binding.tvStatus.visibility = View.VISIBLE
     }
     
+    private fun showStatusWithToast(message: String) {
+        showStatus(message)
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+    
+    /**
+     * 应用时区设置并显示结果通知
+     */
+    private fun applyTimezoneAndNotify() {
+        val success = setSystemTimezone(selectedTimezoneId)
+        if (success) {
+            val currentTimezoneName = getCurrentTimezoneDisplayName()
+            showStatus("时区设置成功！当前时区：${currentTimezoneName}")
+            Toast.makeText(this, "时区已自动设置为：${currentTimezoneName}", Toast.LENGTH_LONG).show()
+            hideConnectionOptions()
+        } else {
+            showStatusWithToast(getString(R.string.timezone_set_failed))
+        }
+    }
+    
     override fun onResume() {
         super.onResume()
         // 从设置页面返回时重新检查WiFi状态
@@ -390,7 +369,7 @@ class MainActivity : AppCompatActivity() {
                     if (savedTimezone.isNotEmpty()) {
                         showStatus("检测到WiFi连接，正在使用保存的时区设置自动配置...")
                         selectedTimezoneId = savedTimezone
-                        autoSetupTimezoneWithWifi()
+                        autoSetupTimezone(useWifiPriority = true)
                     } else {
                         showStatus("检测到WiFi连接，请选择时区后点击重试进行自动设置")
                         showConnectionOptions()
@@ -405,9 +384,10 @@ class MainActivity : AppCompatActivity() {
     }
     
     /**
-     * 自动设置时区流程（原有方法）
+     * 自动设置时区流程
+     * @param useWifiPriority 是否使用WiFi优先策略（扩展超时+网络降级）
      */
-    private fun autoSetupTimezone() {
+    private fun autoSetupTimezone(useWifiPriority: Boolean = false) {
         if (selectedTimezoneId.isEmpty()) {
             showStatus("请先选择目标时区，然后点击重试")
             showConnectionOptions()
@@ -420,29 +400,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         
-        // 开始自动设置流程
-        setTimezone()
-    }
-    
-    /**
-     * WiFi连接后的自动设置时区流程（优化版本）
-     * 优先尝试获取时间，只有在失败时才检测网络连接
-     */
-    private fun autoSetupTimezoneWithWifi() {
-        if (selectedTimezoneId.isEmpty()) {
-            showStatus("请先选择目标时区，然后点击重试")
-            showConnectionOptions()
-            return
+        if (useWifiPriority) {
+            setTimezoneWithWifiPriority()
+        } else {
+            setTimezone()
         }
-        
-        if (!Settings.System.canWrite(this)) {
-            showStatus("需要系统设置权限，请授予权限后点击重试")
-            requestWriteSettingsPermission()
-            return
-        }
-        
-        // 开始优化的设置流程
-        setTimezoneWithWifiPriority()
     }
     
     /**
@@ -726,81 +688,32 @@ class MainActivity : AppCompatActivity() {
         return deletedCount
     }
     
-    /**
-     * 判断是否为媒体文件
-     */
-    private fun isMediaFile(file: File): Boolean {
-        val fileName = file.name.lowercase()
-        val imageExtensions = listOf(".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".heif")
-        val videoExtensions = listOf(".mp4", ".avi", ".mov", ".wmv", ".flv", ".mkv", ".webm", ".3gp")
-        
-        return imageExtensions.any { fileName.endsWith(it) } || 
-               videoExtensions.any { fileName.endsWith(it) }
-    }
-    
-    // 优化的时区设置方法
+    private fun isMediaFile(file: File): Boolean = MediaFileUtils.isMediaFile(file)
     
     /**
      * WiFi优先的时区设置方法
-     * 1. 先尝试获取网络时间（即使WiFi已连接但网络可能未完全可用）
-     * 2. 只有在获取时间失败时才检测网络连接
-     * 3. 增加更长的超时时间以应对获取时间的延迟
+     * 先尝试获取网络时间（扩展超时），失败时降级为本地时间
      */
     private fun setTimezoneWithWifiPriority() {
         showStatus("正在获取网络时间...")
         
         lifecycleScope.launch {
             try {
-                // 尝试获取网络时间（增加超时时间）
-                val networkTime = getNetworkTimeWithExtendedTimeout()
+                showStatus("正在获取网络时间，请稍候...")
+                val networkTime = NetworkUtils.getNetworkTimeExtended()
                 
                 withContext(Dispatchers.Main) {
                     if (networkTime != null) {
-                        // 成功获取网络时间，设置时区
-                        val success = setSystemTimezone(selectedTimezoneId)
-                        if (success) {
-                            val currentTimezoneName = getCurrentTimezoneDisplayName()
-                            showStatus("时区设置成功！当前时区：${currentTimezoneName}")
-                            Toast.makeText(this@MainActivity, "时区已自动设置为：${currentTimezoneName}", Toast.LENGTH_LONG).show()
-                            hideConnectionOptions() // 设置成功后隐藏重试按钮
-                        } else {
-                            showStatus("时区设置失败，请检查权限")
-                            Toast.makeText(this@MainActivity, "时区设置失败，请检查权限", Toast.LENGTH_LONG).show()
-                        }
+                        applyTimezoneAndNotify()
                     } else {
-                        // 获取网络时间失败，检查网络连接状态
                         handleNetworkTimeFailure()
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    showStatus("设置失败: ${e.message}")
-                    Toast.makeText(this@MainActivity, "设置失败: ${e.message}", Toast.LENGTH_LONG).show()
+                    showStatusWithToast("设置失败: ${e.message}")
                 }
             }
-        }
-    }
-    
-    /**
-     * 带扩展超时的网络时间获取
-     */
-    private suspend fun getNetworkTimeWithExtendedTimeout(): Date? = withContext(Dispatchers.IO) {
-        try {
-            withContext(Dispatchers.Main) {
-                showStatus("正在获取网络时间，请稍候...")
-            }
-            
-            // 增加超时时间以应对网络延迟
-            val url = URL("http://worldtimeapi.org/api/timezone/UTC")
-            val connection = url.openConnection()
-            connection.connectTimeout = 15000 // 增加到15秒
-            connection.readTimeout = 15000 // 增加到15秒
-            connection.connect()
-            
-            // 简单的备选方案：使用系统当前时间
-            Date()
-        } catch (e: IOException) {
-            null
         }
     }
     
@@ -808,14 +721,8 @@ class MainActivity : AppCompatActivity() {
      * 处理网络时间获取失败的情况
      */
     private fun handleNetworkTimeFailure() {
-        // 现在才检查网络连接状态
-        val isNetworkConnected = isNetworkConnected()
-        
-        if (isNetworkConnected) {
-            // 网络已连接但获取时间失败，可能是网络延迟或服务问题
+        if (NetworkUtils.isNetworkConnected(connectivityManager)) {
             showStatus("网络已连接但获取时间失败，尝试使用本地时间设置时区")
-            
-            // 使用本地时间设置时区
             val success = setSystemTimezone(selectedTimezoneId)
             if (success) {
                 val currentTimezoneName = getCurrentTimezoneDisplayName()
@@ -823,25 +730,12 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "时区设置成功（使用本地时间）", Toast.LENGTH_LONG).show()
                 hideConnectionOptions()
             } else {
-                showStatus("时区设置失败，请检查权限")
-                Toast.makeText(this, "时区设置失败", Toast.LENGTH_LONG).show()
+                showStatusWithToast("时区设置失败，请检查权限")
             }
         } else {
-            // 网络未连接
-            showStatus("网络连接不可用，请检查网络设置")
-            Toast.makeText(this, "网络连接不可用，请检查网络设置", Toast.LENGTH_LONG).show()
+            showStatusWithToast("网络连接不可用，请检查网络设置")
             showConnectionOptions()
         }
-    }
-    
-    /**
-     * 检查网络连接状态（不仅仅是WiFi）
-     */
-    private fun isNetworkConnected(): Boolean {
-        val network = connectivityManager.activeNetwork ?: return false
-        val networkCapabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-               networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
     
     // 时区数据类
