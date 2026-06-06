@@ -7,7 +7,6 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 /**
  * 相册清理功能测试
@@ -25,32 +24,32 @@ class GalleryCleanupTest {
     @Test
     fun testMediaFileDetection() {
         // 测试图片文件检测
-        assertTrue("JPG文件应该被识别为媒体文件", isMediaFile("test.jpg"))
-        assertTrue("JPEG文件应该被识别为媒体文件", isMediaFile("test.jpeg"))
-        assertTrue("PNG文件应该被识别为媒体文件", isMediaFile("test.png"))
-        assertTrue("GIF文件应该被识别为媒体文件", isMediaFile("test.gif"))
-        assertTrue("WEBP文件应该被识别为媒体文件", isMediaFile("test.webp"))
-        assertTrue("HEIC文件应该被识别为媒体文件", isMediaFile("test.heic"))
+        assertTrue("JPG文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.jpg"))
+        assertTrue("JPEG文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.jpeg"))
+        assertTrue("PNG文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.png"))
+        assertTrue("GIF文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.gif"))
+        assertTrue("WEBP文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.webp"))
+        assertTrue("HEIC文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.heic"))
 
         // 测试视频文件检测
-        assertTrue("MP4文件应该被识别为媒体文件", isMediaFile("test.mp4"))
-        assertTrue("AVI文件应该被识别为媒体文件", isMediaFile("test.avi"))
-        assertTrue("MOV文件应该被识别为媒体文件", isMediaFile("test.mov"))
-        assertTrue("MKV文件应该被识别为媒体文件", isMediaFile("test.mkv"))
+        assertTrue("MP4文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.mp4"))
+        assertTrue("AVI文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.avi"))
+        assertTrue("MOV文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.mov"))
+        assertTrue("MKV文件应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.mkv"))
 
         // 测试非媒体文件
-        assertFalse("TXT文件不应该被识别为媒体文件", isMediaFile("test.txt"))
-        assertFalse("PDF文件不应该被识别为媒体文件", isMediaFile("test.pdf"))
-        assertFalse("DOC文件不应该被识别为媒体文件", isMediaFile("test.doc"))
+        assertFalse("TXT文件不应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.txt"))
+        assertFalse("PDF文件不应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.pdf"))
+        assertFalse("DOC文件不应该被识别为媒体文件", MediaFileUtils.isMediaFileName("test.doc"))
     }
 
     @Test
     fun testFileExtensionCaseInsensitive() {
         // 测试大小写不敏感
-        assertTrue("大写JPG应该被识别", isMediaFile("test.JPG"))
-        assertTrue("混合大小写Jpg应该被识别", isMediaFile("test.Jpg"))
-        assertTrue("大写MP4应该被识别", isMediaFile("test.MP4"))
-        assertTrue("混合大小写Mp4应该被识别", isMediaFile("test.Mp4"))
+        assertTrue("大写JPG应该被识别", MediaFileUtils.isMediaFileName("test.JPG"))
+        assertTrue("混合大小写Jpg应该被识别", MediaFileUtils.isMediaFileName("test.Jpg"))
+        assertTrue("大写MP4应该被识别", MediaFileUtils.isMediaFileName("test.MP4"))
+        assertTrue("混合大小写Mp4应该被识别", MediaFileUtils.isMediaFileName("test.Mp4"))
     }
 
     @Test
@@ -91,15 +90,4 @@ class GalleryCleanupTest {
         assertTrue("警告信息应该包含不可恢复提示", warningMessage.contains("无法恢复"))
     }
 
-    /**
-     * 测试用的媒体文件检测方法（复制自MainActivity的逻辑）
-     */
-    private fun isMediaFile(fileName: String): Boolean {
-        val lowerFileName = fileName.lowercase()
-        val imageExtensions = listOf(".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".heif")
-        val videoExtensions = listOf(".mp4", ".avi", ".mov", ".wmv", ".flv", ".mkv", ".webm", ".3gp")
-        
-        return imageExtensions.any { lowerFileName.endsWith(it) } || 
-               videoExtensions.any { lowerFileName.endsWith(it) }
-    }
 }
