@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.database.Cursor
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -16,6 +15,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -23,7 +23,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.timezoneapp.databinding.ActivityMainBinding
@@ -34,15 +33,27 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.net.URL
-import java.text.SimpleDateFormat
 import java.util.*
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val TAG = "MainActivity"
+    }
     
     private lateinit var binding: ActivityMainBinding
     private lateinit var sharedPreferences: SharedPreferences
     private lateinit var wifiManager: WifiManager
     private lateinit var connectivityManager: ConnectivityManager
+
+    /**
+     * Result of a gallery cleanup operation, reporting both successes and failures.
+     */
+    data class GalleryCleanupResult(
+        val deletedCount: Int,
+        val failedCount: Int,
+        val errors: List<String>
+    )
     
     // 时区数据
     private val timezoneData = listOf(
@@ -286,16 +297,17 @@ class MainActivity : AppCompatActivity() {
     
     private suspend fun getNetworkTime(): Date? = withContext(Dispatchers.IO) {
         try {
-            // 通过访问世界时钟API获取网络时间
             val url = URL("http://worldtimeapi.org/api/timezone/UTC")
             val connection = url.openConnection()
             connection.connectTimeout = 5000
             connection.readTimeout = 5000
             connection.connect()
-            
-            // 简单的备选方案：使用系统当前时间
             Date()
         } catch (e: IOException) {
+            Log.e(TAG, "getNetworkTime: failed to reach time API", e)
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "getNetworkTime: unexpected error", e)
             null
         }
     }
@@ -303,21 +315,27 @@ class MainActivity : AppCompatActivity() {
     private fun setSystemTimezone(timezoneId: String): Boolean {
         return try {
             val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            
-            // 尝试通过AlarmManager设置时区
             alarmManager.setTimeZone(timezoneId)
-            
-            // 更新系统属性（需要root权限）
+
+            // Attempt root-level property update (optional; non-rooted devices skip this)
             try {
                 val process = Runtime.getRuntime().exec("su -c 'setprop persist.sys.timezone $timezoneId'")
-                process.waitFor()
-            } catch (e: Exception) {
-                // 如果没有root权限，忽略这个错误
+                val exitCode = process.waitFor()
+                if (exitCode != 0) {
+                    Log.d(TAG, "setSystemTimezone: root setprop exited with code $exitCode (device likely not rooted)")
+                }
+            } catch (e: IOException) {
+                Log.d(TAG, "setSystemTimezone: root not available, skipping setprop", e)
+            } catch (e: SecurityException) {
+                Log.d(TAG, "setSystemTimezone: permission denied for root command", e)
             }
-            
+
             true
+        } catch (e: SecurityException) {
+            Log.e(TAG, "setSystemTimezone: permission denied when setting timezone '$timezoneId'", e)
+            false
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "setSystemTimezone: unexpected error setting timezone '$timezoneId'", e)
             false
         }
     }
@@ -576,20 +594,36 @@ class MainActivity : AppCompatActivity() {
         
         lifecycleScope.launch {
             try {
-                val deletedCount = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     scanAndDeleteMediaFiles()
                 }
                 
                 withContext(Dispatchers.Main) {
-                    if (deletedCount > 0) {
-                        showStatus(getString(R.string.gallery_cleanup_success))
-                        Toast.makeText(this@MainActivity, getString(R.string.gallery_cleanup_success), Toast.LENGTH_LONG).show()
-                    } else {
-                        showStatus(getString(R.string.gallery_empty))
-                        Toast.makeText(this@MainActivity, getString(R.string.gallery_empty), Toast.LENGTH_SHORT).show()
+                    when {
+                        result.deletedCount > 0 && result.failedCount == 0 -> {
+                            showStatus(getString(R.string.gallery_cleanup_success))
+                            Toast.makeText(this@MainActivity, getString(R.string.gallery_cleanup_success), Toast.LENGTH_LONG).show()
+                        }
+                        result.deletedCount > 0 && result.failedCount > 0 -> {
+                            val msg = "已删除 ${result.deletedCount} 个文件，${result.failedCount} 个文件删除失败"
+                            showStatus(msg)
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            Log.w(TAG, "cleanupGallery: partial failure — ${result.errors.take(5).joinToString("; ")}")
+                        }
+                        result.failedCount > 0 -> {
+                            val msg = "${result.failedCount} 个文件删除失败"
+                            showStatus(msg)
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            Log.e(TAG, "cleanupGallery: all deletions failed — ${result.errors.take(5).joinToString("; ")}")
+                        }
+                        else -> {
+                            showStatus(getString(R.string.gallery_empty))
+                            Toast.makeText(this@MainActivity, getString(R.string.gallery_empty), Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             } catch (e: Exception) {
+                Log.e(TAG, "cleanupGallery: unhandled exception during gallery cleanup", e)
                 withContext(Dispatchers.Main) {
                     showStatus(getString(R.string.gallery_cleanup_failed))
                     Toast.makeText(this@MainActivity, "清理失败: ${e.message}", Toast.LENGTH_LONG).show()
@@ -601,31 +635,52 @@ class MainActivity : AppCompatActivity() {
     /**
      * 扫描并删除媒体文件
      */
-    private fun scanAndDeleteMediaFiles(): Int {
+    private fun scanAndDeleteMediaFiles(): GalleryCleanupResult {
         var deletedCount = 0
-        
+        var failedCount = 0
+        val errors = mutableListOf<String>()
+
         try {
-            // 删除图片文件
-            deletedCount += deleteMediaFiles(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-            
-            // 删除视频文件
-            deletedCount += deleteMediaFiles(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
-            
-            // 删除外部存储中的DCIM文件夹
-            deletedCount += deleteDCIMFolder()
-            
+            val imagesResult = deleteMediaFiles(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            deletedCount += imagesResult.deletedCount
+            failedCount += imagesResult.failedCount
+            errors.addAll(imagesResult.errors)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "scanAndDeleteMediaFiles: error scanning images", e)
+            errors.add("Image scan error: ${e.message}")
         }
-        
-        return deletedCount
+
+        try {
+            val videosResult = deleteMediaFiles(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            deletedCount += videosResult.deletedCount
+            failedCount += videosResult.failedCount
+            errors.addAll(videosResult.errors)
+        } catch (e: Exception) {
+            Log.e(TAG, "scanAndDeleteMediaFiles: error scanning videos", e)
+            errors.add("Video scan error: ${e.message}")
+        }
+
+        try {
+            val dcimResult = deleteDCIMFolder()
+            deletedCount += dcimResult.deletedCount
+            failedCount += dcimResult.failedCount
+            errors.addAll(dcimResult.errors)
+        } catch (e: Exception) {
+            Log.e(TAG, "scanAndDeleteMediaFiles: error cleaning DCIM folders", e)
+            errors.add("DCIM folder error: ${e.message}")
+        }
+
+        Log.i(TAG, "scanAndDeleteMediaFiles: completed — deleted=$deletedCount, failed=$failedCount")
+        return GalleryCleanupResult(deletedCount, failedCount, errors)
     }
     
     /**
      * 删除指定类型的媒体文件
      */
-    private fun deleteMediaFiles(uri: Uri): Int {
+    private fun deleteMediaFiles(uri: Uri): GalleryCleanupResult {
         var deletedCount = 0
+        var failedCount = 0
+        val errors = mutableListOf<String>()
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DATA
@@ -640,90 +695,118 @@ class MainActivity : AppCompatActivity() {
                 val filePath = cursor.getString(dataColumn)
                 
                 try {
-                    // 通过MediaStore删除
                     val deleteUri = Uri.withAppendedPath(uri, id.toString())
                     val rowsDeleted = contentResolver.delete(deleteUri, null, null)
                     
                     if (rowsDeleted > 0) {
                         deletedCount++
                     } else {
-                        // 如果MediaStore删除失败，尝试直接删除文件
+                        // MediaStore delete returned 0 rows; try direct file deletion
                         val file = File(filePath)
                         if (file.exists() && file.delete()) {
                             deletedCount++
+                        } else if (file.exists()) {
+                            failedCount++
+                            errors.add("Failed to delete: $filePath")
+                            Log.w(TAG, "deleteMediaFiles: unable to delete file '$filePath'")
                         }
                     }
+                } catch (e: SecurityException) {
+                    failedCount++
+                    errors.add("Permission denied: $filePath")
+                    Log.w(TAG, "deleteMediaFiles: permission denied for '$filePath'", e)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    failedCount++
+                    errors.add("Error deleting $filePath: ${e.message}")
+                    Log.w(TAG, "deleteMediaFiles: error deleting '$filePath'", e)
                 }
             }
+        } ?: run {
+            Log.w(TAG, "deleteMediaFiles: query returned null cursor for uri=$uri")
         }
         
-        return deletedCount
+        return GalleryCleanupResult(deletedCount, failedCount, errors)
     }
     
     /**
      * 删除DCIM文件夹中的文件
      */
-    private fun deleteDCIMFolder(): Int {
+    private fun deleteDCIMFolder(): GalleryCleanupResult {
         var deletedCount = 0
-        
-        try {
-            val dcimPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
-            if (dcimPath.exists()) {
-                deletedCount += deleteFilesRecursively(dcimPath)
+        var failedCount = 0
+        val errors = mutableListOf<String>()
+
+        val directories = listOf(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        )
+
+        for (dir in directories) {
+            try {
+                if (dir.exists()) {
+                    val result = deleteFilesRecursively(dir)
+                    deletedCount += result.deletedCount
+                    failedCount += result.failedCount
+                    errors.addAll(result.errors)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "deleteDCIMFolder: error processing directory '${dir.absolutePath}'", e)
+                errors.add("Directory error ${dir.name}: ${e.message}")
             }
-            
-            // 也检查Pictures文件夹
-            val picturesPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-            if (picturesPath.exists()) {
-                deletedCount += deleteFilesRecursively(picturesPath)
-            }
-            
-            // 检查Movies文件夹
-            val moviesPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            if (moviesPath.exists()) {
-                deletedCount += deleteFilesRecursively(moviesPath)
-            }
-            
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
-        
-        return deletedCount
+
+        return GalleryCleanupResult(deletedCount, failedCount, errors)
     }
     
     /**
      * 递归删除文件夹中的文件
      */
-    private fun deleteFilesRecursively(directory: File): Int {
+    private fun deleteFilesRecursively(directory: File): GalleryCleanupResult {
         var deletedCount = 0
-        
+        var failedCount = 0
+        val errors = mutableListOf<String>()
+
         if (!directory.exists() || !directory.isDirectory) {
-            return 0
+            return GalleryCleanupResult(0, 0, emptyList())
         }
         
         directory.listFiles()?.forEach { file ->
             try {
                 if (file.isDirectory) {
-                    deletedCount += deleteFilesRecursively(file)
-                    // 尝试删除空文件夹
+                    val subResult = deleteFilesRecursively(file)
+                    deletedCount += subResult.deletedCount
+                    failedCount += subResult.failedCount
+                    errors.addAll(subResult.errors)
+                    // Remove empty directory
                     if (file.listFiles()?.isEmpty() == true) {
                         if (file.delete()) {
                             deletedCount++
+                        } else {
+                            Log.d(TAG, "deleteFilesRecursively: could not remove empty dir '${file.absolutePath}'")
                         }
                     }
                 } else if (isMediaFile(file)) {
                     if (file.delete()) {
                         deletedCount++
+                    } else {
+                        failedCount++
+                        errors.add("Failed to delete: ${file.absolutePath}")
+                        Log.w(TAG, "deleteFilesRecursively: failed to delete '${file.absolutePath}'")
                     }
                 }
+            } catch (e: SecurityException) {
+                failedCount++
+                errors.add("Permission denied: ${file.absolutePath}")
+                Log.w(TAG, "deleteFilesRecursively: permission denied for '${file.absolutePath}'", e)
             } catch (e: Exception) {
-                e.printStackTrace()
+                failedCount++
+                errors.add("Error: ${file.absolutePath} — ${e.message}")
+                Log.w(TAG, "deleteFilesRecursively: error processing '${file.absolutePath}'", e)
             }
         }
         
-        return deletedCount
+        return GalleryCleanupResult(deletedCount, failedCount, errors)
     }
     
     /**
@@ -790,16 +873,17 @@ class MainActivity : AppCompatActivity() {
                 showStatus("正在获取网络时间，请稍候...")
             }
             
-            // 增加超时时间以应对网络延迟
             val url = URL("http://worldtimeapi.org/api/timezone/UTC")
             val connection = url.openConnection()
-            connection.connectTimeout = 15000 // 增加到15秒
-            connection.readTimeout = 15000 // 增加到15秒
+            connection.connectTimeout = 15000
+            connection.readTimeout = 15000
             connection.connect()
-            
-            // 简单的备选方案：使用系统当前时间
             Date()
         } catch (e: IOException) {
+            Log.e(TAG, "getNetworkTimeWithExtendedTimeout: network I/O error", e)
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "getNetworkTimeWithExtendedTimeout: unexpected error", e)
             null
         }
     }
